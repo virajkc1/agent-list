@@ -1,0 +1,5 @@
+{
+  "name": "agent-list",
+  "version": "0.1.0",
+  "description": "Adds /agents to list the agent definitions found in .claude/agents and ~/.claude/agents"
+}
