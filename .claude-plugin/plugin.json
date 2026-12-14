@@ -1,5 +1,6 @@
 {
   "name": "agent-list",
-  "version": "0.1.0",
-  "description": "Adds /agents to list the agent definitions found in .claude/agents and ~/.claude/agents"
+  "version": "0.2.0",
+  "description": "Adds /agent-list, a pane that lists agent definitions from .claude/agents and ~/.claude/agents, picked with the arrow keys",
+  "types": "./types/index.d.ts"
 }

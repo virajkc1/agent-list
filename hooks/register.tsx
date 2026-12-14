@@ -1,11 +1,14 @@
+import { atom, read, update } from 'claude-code'
 import type { Register, EngineInterface } from 'claude-code'
 
-interface AgentInfo {
-  name: string
-  description: string
-  tools: string
-  scope: 'project' | 'user'
-}
+import type { AgentDef } from '../types'
+
+const PANE = 'agent-list'
+
+const COLORS = ['cyan', 'magenta', 'green', 'yellow', 'blue', 'red'] as const
+
+const agents = atom({ plugin: 'agent-list', key: 'agents' } as const, [] as AgentDef[])
+const selected = atom({ plugin: 'agent-list', key: 'selected' } as const, 0)
 
 function parseFrontmatter(text: string): Record<string, string> {
   const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)
@@ -26,8 +29,8 @@ async function readAgents(
   $: EngineInterface,
   dir: string,
   scope: 'project' | 'user',
-): Promise<AgentInfo[]> {
-  const found: AgentInfo[] = []
+): Promise<AgentDef[]> {
+  const found: AgentDef[] = []
   let entries
   try {
     entries = await $.fs.list(dir)
@@ -54,38 +57,99 @@ async function readAgents(
   return found.sort((a, b) => a.name.localeCompare(b.name))
 }
 
+async function loadAgents($: EngineInterface): Promise<AgentDef[]> {
+  const home = await $.env.get('HOME')
+  const projectAgents = await readAgents($, '.claude/agents', 'project')
+  const userAgents = home ? await readAgents($, `${home}/.claude/agents`, 'user') : []
+
+  const seen = new Set(projectAgents.map(a => a.name))
+  return [...projectAgents, ...userAgents.filter(a => !seen.has(a.name))]
+}
+
+function draftFor(agent: AgentDef): string {
+  return `Use the ${agent.name} agent.`
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'agent-list',
-      description: 'List the agent definitions in .claude/agents and ~/.claude/agents',
+      description: 'Open a pane to pick an agent with the arrow keys',
     })
 
     return next(e)
   })
 
   on('command.run', { command: 'agent-list' }, async $ => {
-    const home = await $.env.get('HOME')
-    const projectAgents = await readAgents($, '.claude/agents', 'project')
-    const userAgents = home
-      ? await readAgents($, `${home}/.claude/agents`, 'user')
-      : []
+    const list = await loadAgents($)
+    await update($, agents, () => list)
+    await update($, selected, () => 0)
+    await $.ui.open({ id: PANE, title: 'Agents', focus: true })
 
-    const seen = new Set(projectAgents.map(a => a.name))
-    const merged = [...projectAgents, ...userAgents.filter(a => !seen.has(a.name))]
-
-    if (merged.length === 0) {
+    if (list.length === 0) {
       return { text: 'No agent definitions found in .claude/agents or ~/.claude/agents.' }
     }
 
-    const lines = merged.map(a => {
-      const toolsNote = a.tools ? ` (Tools: ${a.tools})` : ''
-      const scopeNote = a.scope === 'user' ? ' [user]' : ''
-      return `- **${a.name}**${scopeNote}: ${a.description}${toolsNote}`
-    })
+    const first = list[0]
+    if (first) await $.prompt.fill({ text: draftFor(first), mode: 'replace' })
 
-    return {
-      text: `Available agents (${merged.length}):\n\n${lines.join('\n')}`,
+    return { text: `Found ${list.length} agent${list.length === 1 ? '' : 's'}. Use the arrow keys, then Enter to close and send.` }
+  })
+
+  on('ui.key', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    const list = await read($, agents)
+    if (list.length === 0) return next(e)
+
+    if (e.key === 'up' || e.key === 'down') {
+      const index = await update($, selected, n => {
+        const count = list.length
+        return e.key === 'up' ? (n - 1 + count) % count : (n + 1) % count
+      })
+      const agent = list[index]
+      if (agent) await $.prompt.fill({ text: draftFor(agent), mode: 'replace' })
+      return {}
     }
+    if (e.key === 'return') {
+      await $.ui.close({ id: PANE })
+      return {}
+    }
+
+    return next(e)
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const list = await read($, agents)
+    const index = await read($, selected)
+
+    if (list.length === 0) {
+      return (
+        <Box flexDirection="column">
+          <Text dimColor>No agent definitions found.</Text>
+        </Box>
+      )
+    }
+
+    return (
+      <Box flexDirection="column">
+        <Text dimColor>Up and down to move, Enter to use an agent.</Text>
+        {list.map((agent, i) => {
+          const isSelected = i === index
+          const color = COLORS[i % COLORS.length]
+          return (
+            <Box flexDirection="column">
+              <Text>
+                <Text>{isSelected ? '> ' : '  '}</Text>
+                <Text color={color} bold={isSelected}>
+                  {agent.name}
+                </Text>
+                <Text dimColor>{agent.scope === 'user' ? ' [user]' : ''}</Text>
+              </Text>
+              <Text>  {agent.description}</Text>
+            </Box>
+          )
+        })}
+      </Box>
+    )
   })
 }
